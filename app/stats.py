@@ -9,16 +9,31 @@ import statistics
 from datetime import datetime, time, timezone
 
 
+_MAX_PLAUSIBLE_GPS_JUMP_M = 200.0
+
+
 def gps_path_length_m(gps_path):
     """Total distance flown: sum of consecutive-point distances along the
     flight's own GPS track -- not the same as summary.max_range_m (farthest
     single point from home), since a flight can travel far in total while
-    never getting far from its start point (e.g. a long survey pattern)."""
+    never getting far from its start point (e.g. a long survey pattern).
+
+    A single consecutive-sample jump over _MAX_PLAUSIBLE_GPS_JUMP_M is
+    skipped rather than summed: analyzer.py's gps_path only filters out a
+    zero/missing lat-lon pair, not a low-quality fix (e.g. while GPS is
+    still acquiring satellites), so one glitched sample jumping far from
+    its neighbours can otherwise add tens or hundreds of kilometres of
+    fictitious "distance" to a single ~20-minute flight. 200 m is already
+    generous for one inter-sample gap at these drones' typical GPS rates
+    and speeds -- real continuous flight never needs a single step that
+    large to register as distance travelled."""
     if not gps_path or len(gps_path) < 2:
         return None
     total = 0.0
     for (lat1, lon1), (lat2, lon2) in zip(gps_path, gps_path[1:]):
-        total += math.sqrt((lat2 - lat1) ** 2 + (lon2 - lon1) ** 2) * 111139
+        seg = math.sqrt((lat2 - lat1) ** 2 + (lon2 - lon1) ** 2) * 111139
+        if seg <= _MAX_PLAUSIBLE_GPS_JUMP_M:
+            total += seg
     return round(total, 1)
 
 
@@ -65,6 +80,25 @@ def _avg(values):
     return round(sum(values) / len(values), 2) if values else None
 
 
+# A single-flight distance figure beyond this is physically implausible for
+# this fleet (a ~20-minute flight would need an unrealistic sustained speed
+# to cover it) and far more likely a bad GPS fix -- e.g. a jump to a
+# wrong/default position while satellites are still being acquired --
+# inflating investigator.py's own farthest-point figure for that one
+# flight. Excluding it from an average keeps one glitched flight from
+# swinging a 100+ flight fleet-wide number by itself; the per-flight
+# report for that upload is untouched; this only affects the aggregate.
+_MAX_PLAUSIBLE_FLIGHT_DISTANCE_M = 20000.0
+
+
+def _avg_excluding_distance_outliers(values, max_plausible=_MAX_PLAUSIBLE_FLIGHT_DISTANCE_M):
+    """Same as _avg(), but returns (average, excluded_count) with any value
+    over max_plausible left out of the average and counted instead."""
+    present = [v for v in values if v is not None]
+    plausible = [v for v in present if v <= max_plausible]
+    return _avg(plausible), len(present) - len(plausible)
+
+
 def today_start():
     # Naive UTC, not aware: SQLite has no real datetime type, so
     # Upload.uploaded_at (stored as datetime.now(timezone.utc)) round-trips
@@ -83,12 +117,13 @@ def ytd_start():
 def drone_aggregate(drone):
     completed = [u for u in drone.uploads if u.status == "completed" and u.analysis]
     results = [u.analysis for u in completed]
+    avg_distance_m, _ = _avg_excluding_distance_outliers([r.distance_travelled_m for r in results])
     return {
         "total_logs": len(drone.uploads),
         "total_flights": len(completed),
         "avg_flight_time_min": _avg([r.flight_duration_min for r in results]),
         "avg_battery_sag_pct": _avg([r.battery_sag_pct for r in results]),
-        "avg_distance_m": _avg([r.distance_travelled_m for r in results]),
+        "avg_distance_m": avg_distance_m,
         "critical_count": sum(1 for r in results if r.report_status == "CRITICAL"),
         "warning_count": sum(1 for r in results if r.report_status == "WARNING"),
         "pass_count": sum(1 for r in results if r.report_status == "PASS"),
@@ -118,11 +153,15 @@ def flight_summary_aggregate(uploads):
                 "date": u.flight_date or (u.uploaded_at.strftime("%Y-%m-%d") if u.uploaded_at else ""),
             })
 
+    avg_distance_m, distance_outliers_excluded = _avg_excluding_distance_outliers(
+        [r.distance_travelled_m for r in results]
+    )
     return {
         "total_logs": len(uploads),
         "total_flights": len(completed),
         "avg_flight_time_min": _avg([r.flight_duration_min for r in results]),
-        "avg_distance_m": _avg([r.distance_travelled_m for r in results]),
+        "avg_distance_m": avg_distance_m,
+        "distance_outliers_excluded": distance_outliers_excluded,
         "avg_altitude_m": _avg([r.avg_altitude_m for r in results]),
         "avg_battery_voltage_v": _avg([r.avg_battery_voltage_v for r in results]),
         "avg_current_a": _avg([r.avg_current_a for r in results]),
@@ -355,13 +394,31 @@ def _ml_text(value):
 
 
 def _investigation_texts(inv):
-    """All title/text strings from one upload's investigation (findings +
-    checks), lowercased and joined -- a cheap substring-matching surface for
+    """Title/text strings from one upload's investigation (findings, plus
+    only the checks investigator.py itself flagged as a concern),
+    lowercased and joined -- a cheap substring-matching surface for
     bucketing an already-produced investigation by category, the same
     'read the already-computed text, never re-derive it' pattern
-    _categorize_alert() uses for analyzer.py's own alerts."""
+    _categorize_alert() uses for analyzer.py's own alerts.
+
+    A finding has no sev field at all (investigator.py only ever adds one
+    when something is actually noteworthy -- there's no "this finding is
+    fine" case), so every finding counts. A *check*, though, uses sev to
+    mean exactly what it says -- 'ok'/'info' is an explicit all-clear (e.g.
+    "GPS solid", "Path is consistent"), not a problem -- so only its
+    'warn'/'crit' checks count here. Skipping that distinction was a real
+    bug: an all-clear "GPS solid" check still contains the word "gps", so
+    a plain substring match over every check regardless of severity
+    counted nearly every flight as a "GPS issue" (observed ~94% of flights
+    in real fleet data, which is not remotely plausible as a real fault
+    rate)."""
     parts = []
-    for item in (inv.get("findings") or []) + (inv.get("checks") or []):
+    for item in inv.get("findings") or []:
+        parts.append(str(item.get("title") or ""))
+        parts.append(str(item.get("text") or ""))
+    for item in inv.get("checks") or []:
+        if item.get("sev") not in ("warn", "crit"):
+            continue
         parts.append(str(item.get("title") or ""))
         parts.append(str(item.get("text") or ""))
     return " ".join(parts).lower()
@@ -466,17 +523,24 @@ def investigation_aggregate(uploads):
     def _rate(n):
         return round(n / scored * 100, 1) if scored else None
 
+    avg_max_distance_m, max_distance_outliers = _avg_excluding_distance_outliers(max_dists)
+    avg_distance_at_gcs_fs_m, gcs_fs_distance_outliers = _avg_excluding_distance_outliers(gcs_fs_dists)
+    avg_distance_at_rc_fs_m, rc_fs_distance_outliers = _avg_excluding_distance_outliers(rc_fs_dists)
+
     return {
         "scored_flights": scored,
         "avg_airtime_min": _avg(airtimes_min),
         "median_airtime_min": round(statistics.median(airtimes_min), 1) if airtimes_min else None,
-        "avg_max_distance_m": _avg(max_dists),
+        "avg_max_distance_m": avg_max_distance_m,
+        "max_distance_outliers_excluded": max_distance_outliers,
         "avg_max_altitude_m": _avg(max_alts),
         "avg_motor_saturation_pct": _avg(motor_saturation_pcts),
         "max_motor_saturation_pct": max(motor_saturation_pcts) if motor_saturation_pcts else None,
         "avg_airtime_at_battery_fs_min": _avg(battery_fs_airtimes_min),
-        "avg_distance_at_gcs_fs_m": _avg(gcs_fs_dists),
-        "avg_distance_at_rc_fs_m": _avg(rc_fs_dists),
+        "avg_distance_at_gcs_fs_m": avg_distance_at_gcs_fs_m,
+        "gcs_fs_distance_outliers_excluded": gcs_fs_distance_outliers,
+        "avg_distance_at_rc_fs_m": avg_distance_at_rc_fs_m,
+        "rc_fs_distance_outliers_excluded": rc_fs_distance_outliers,
         "thrust_issue_flights": thrust_issue,
         "motor_issue_flights": motor_issue,
         "gps_issue_flights": gps_issue,
