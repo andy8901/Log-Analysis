@@ -46,7 +46,7 @@
     <div class="metric-card"><h4>Total Logs Reviewed</h4><h2>{{ flight_summary.total_logs }}</h2></div>
     <div class="metric-card"><h4>Total Flights</h4><h2>{{ flight_summary.total_flights }}</h2></div>
     <div class="metric-card"><h4>Avg Flight Time</h4><h2>{{ flight_summary.avg_flight_time_min if flight_summary.avg_flight_time_min is not none else '—' }}<small> min</small></h2></div>
-    <div class="metric-card"><h4>Avg Distance Travelled</h4><h2>{{ flight_summary.avg_distance_m if flight_summary.avg_distance_m is not none else '—' }}<small> m</small></h2></div>
+    <div class="metric-card"><h4>Avg Distance Travelled</h4><h2>{{ flight_summary.avg_distance_m if flight_summary.avg_distance_m is not none else '—' }}<small> m</small></h2>{% if flight_summary.distance_outliers_excluded %}<small>{{ flight_summary.distance_outliers_excluded }} outlier(s) excluded</small>{% endif %}</div>
     <div class="metric-card"><h4>Avg Altitude</h4><h2>{{ flight_summary.avg_altitude_m if flight_summary.avg_altitude_m is not none else '—' }}<small> m</small></h2></div>
     <div class="metric-card"><h4>Avg Battery Voltage</h4><h2>{{ flight_summary.avg_battery_voltage_v if flight_summary.avg_battery_voltage_v is not none else '—' }}<small> V</small></h2></div>
     <div class="metric-card"><h4>Avg Current</h4><h2>{{ flight_summary.avg_current_a if flight_summary.avg_current_a is not none else '—' }}<small> A</small></h2></div>

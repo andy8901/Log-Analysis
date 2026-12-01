@@ -174,9 +174,9 @@
         <div class="metric-card" style="{{ 'background:#92400e;' if inv_stats.battery_fs_flights }}"><h4>Battery Failsafe Flights</h4><h2>{{ inv_stats.battery_fs_flights }}</h2><small>{{ inv_stats.battery_fs_rate_pct if inv_stats.battery_fs_rate_pct is not none else '—' }}% of scored flights</small></div>
         <div class="metric-card"><h4>Avg Flight Time at Battery Failsafe</h4><h2>{{ inv_stats.avg_airtime_at_battery_fs_min if inv_stats.avg_airtime_at_battery_fs_min is not none else '—' }}<small> min</small></h2></div>
         <div class="metric-card" style="{{ 'background:#92400e;' if inv_stats.gcs_fs_flights }}"><h4>GCS Failsafe Flights</h4><h2>{{ inv_stats.gcs_fs_flights }}</h2><small>{{ inv_stats.gcs_fs_rate_pct if inv_stats.gcs_fs_rate_pct is not none else '—' }}% of scored flights</small></div>
-        <div class="metric-card"><h4>Avg Distance at GCS Failsafe</h4><h2>{{ inv_stats.avg_distance_at_gcs_fs_m if inv_stats.avg_distance_at_gcs_fs_m is not none else '—' }}<small> m</small></h2></div>
+        <div class="metric-card"><h4>Avg Distance at GCS Failsafe</h4><h2>{{ inv_stats.avg_distance_at_gcs_fs_m if inv_stats.avg_distance_at_gcs_fs_m is not none else '—' }}<small> m</small></h2>{% if inv_stats.gcs_fs_distance_outliers_excluded %}<small>{{ inv_stats.gcs_fs_distance_outliers_excluded }} outlier(s) excluded</small>{% endif %}</div>
         <div class="metric-card" style="{{ 'background:#92400e;' if inv_stats.rc_fs_flights }}"><h4>RC Failsafe Flights</h4><h2>{{ inv_stats.rc_fs_flights }}</h2><small>{{ inv_stats.rc_fs_rate_pct if inv_stats.rc_fs_rate_pct is not none else '—' }}% of scored flights</small></div>
-        <div class="metric-card"><h4>Avg Distance at RC Failsafe</h4><h2>{{ inv_stats.avg_distance_at_rc_fs_m if inv_stats.avg_distance_at_rc_fs_m is not none else '—' }}<small> m</small></h2></div>
+        <div class="metric-card"><h4>Avg Distance at RC Failsafe</h4><h2>{{ inv_stats.avg_distance_at_rc_fs_m if inv_stats.avg_distance_at_rc_fs_m is not none else '—' }}<small> m</small></h2>{% if inv_stats.rc_fs_distance_outliers_excluded %}<small>{{ inv_stats.rc_fs_distance_outliers_excluded }} outlier(s) excluded</small>{% endif %}</div>
     </div>
     <p style="color:var(--text-muted);font-size:0.78em;margin-top:-10px;">
         Battery cell-level detail (per-cell voltage imbalance, temperature, internal resistance, cycle count) isn't
@@ -193,7 +193,7 @@
         <div class="metric-card" style="{{ 'background:#92400e;' if inv_stats.gps_issue_flights }}"><h4>GPS Issues</h4><h2>{{ inv_stats.gps_issue_flights }}</h2><small>{{ inv_stats.gps_issue_rate_pct if inv_stats.gps_issue_rate_pct is not none else '—' }}%</small></div>
         <div class="metric-card" style="{{ 'background:#92400e;' if inv_stats.ekf_issue_flights }}"><h4>EKF/Navigation Issues</h4><h2>{{ inv_stats.ekf_issue_flights }}</h2><small>{{ inv_stats.ekf_issue_rate_pct if inv_stats.ekf_issue_rate_pct is not none else '—' }}%</small></div>
         <div class="metric-card"><h4>Avg Max Altitude</h4><h2>{{ inv_stats.avg_max_altitude_m if inv_stats.avg_max_altitude_m is not none else '—' }}<small> m</small></h2></div>
-        <div class="metric-card"><h4>Avg Max Distance</h4><h2>{{ inv_stats.avg_max_distance_m if inv_stats.avg_max_distance_m is not none else '—' }}<small> m</small></h2></div>
+        <div class="metric-card"><h4>Avg Max Distance</h4><h2>{{ inv_stats.avg_max_distance_m if inv_stats.avg_max_distance_m is not none else '—' }}<small> m</small></h2>{% if inv_stats.max_distance_outliers_excluded %}<small>{{ inv_stats.max_distance_outliers_excluded }} outlier(s) excluded</small>{% endif %}</div>
     </div>
     {% if inv_stats.firmware_counts %}
     <p style="color:var(--text-muted);font-size:0.85em;">
