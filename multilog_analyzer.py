@@ -184,7 +184,12 @@ def analyze_single_log(path: str):
     prev_lat = prev_lon = None
     cur_lat = cur_lon = None
     distance_travelled = 0.0
-    max_home_distance = 0.0
+    # None, not 0.0: home_lat/home_lon are only set once a GPS fix reaches
+    # Status>=3, and for a flight that never gets a clean 3D fix they stay
+    # None for the whole log -- max_home_distance must then stay "never
+    # computed" too, not silently read as a literal, measured zero (i.e.
+    # "the drone never left home").
+    max_home_distance = None
     last_fix_status = None
     last_course = None
 
@@ -420,7 +425,7 @@ def analyze_single_log(path: str):
                 prev_lat, prev_lon = latf, lonf
                 if home_lat is not None:
                     d_home = gps_distance(home_lat, home_lon, latf, lonf)
-                    if d_home > max_home_distance:
+                    if max_home_distance is None or d_home > max_home_distance:
                         max_home_distance = d_home
 
             s = _first(raw, "NSats", "Sats", "NumSats")
@@ -644,7 +649,7 @@ def analyze_single_log(path: str):
         "GPS Glitch Count": gps_glitch_count,
         "GPS Glitch Duration (sec)": round(gps_glitch_total, 2),
         "Distance Travelled (m)": round(distance_travelled, 1),
-        "Max Home Distance (m)": round(max_home_distance, 1),
+        "Max Home Distance (m)": round(max_home_distance, 1) if max_home_distance is not None else None,
         "Max Baro Alt (m)": ss["balt"].get("max"),
         "Avg Baro Alt (m)": ss["balt"].get("mean"),
         "Max GPS Alt (m)": ss["galt"].get("max"),
