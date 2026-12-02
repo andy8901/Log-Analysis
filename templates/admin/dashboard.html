@@ -40,9 +40,15 @@
         <label for="locationFilterSelect" style="font-size:0.88em;color:var(--text-muted);">Location:</label>
         <select name="location" id="locationFilterSelect" onchange="this.form.submit()" style="max-width:220px;" {{ 'disabled title="Set FACTORY_LAT/FACTORY_LON in .env to enable"' if not factory_configured }}>
             <option value="">All locations</option>
+            {% if show_factory_option %}
             <option value="Factory" {{ 'selected' if selected_location == 'Factory' }}>In Factory</option>
+            {% endif %}
+            {% if show_karnataka_full_option %}
             <option value="Karnataka (Full)" {{ 'selected' if selected_location == 'Karnataka (Full)' }}>Full Karnataka</option>
+            {% endif %}
+            {% if show_karnataka_excl_option %}
             <option value="Karnataka" {{ 'selected' if selected_location == 'Karnataka' }}>Karnataka Excluding In Factory</option>
+            {% endif %}
             <optgroup label="Karnataka districts">
                 {% for dname in karnataka_districts %}
                 {% set loc_value = 'Karnataka: ' + dname %}
