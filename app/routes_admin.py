@@ -79,14 +79,22 @@ def dashboard():
     # exist" shouldn't change just because one dimension is filtered.
     # The five dimensions (drone, drone model, department, customer,
     # location) compose: each is just a filter over whatever the previous
-    # one already narrowed down to.
-    def _scope(uploads):
-        uploads = uploads_for_drone(uploads, selected_drone_id)
-        uploads = uploads_for_drone_model(uploads, selected_drone_model)
-        if selected_department_id:
+    # one already narrowed down to. `exclude` skips one dimension's own
+    # filter -- used below to work out, for each dropdown, which of its
+    # own options still have at least one flight once every *other*
+    # filter is applied, so a combination that would show zero results
+    # can't even be selected.
+    def _scope(uploads, exclude=()):
+        if "drone" not in exclude:
+            uploads = uploads_for_drone(uploads, selected_drone_id)
+        if "drone_model" not in exclude:
+            uploads = uploads_for_drone_model(uploads, selected_drone_model)
+        if "department" not in exclude and selected_department_id:
             uploads = [u for u in uploads if u.department_id == selected_department_id]
-        uploads = uploads_for_customer(uploads, selected_customer)
-        uploads = uploads_for_location(uploads, selected_location, factory_lat, factory_lon, factory_radius_km, geo_budget)
+        if "customer" not in exclude:
+            uploads = uploads_for_customer(uploads, selected_customer)
+        if "location" not in exclude:
+            uploads = uploads_for_location(uploads, selected_location, factory_lat, factory_lon, factory_radius_km, geo_budget)
         return uploads
 
     scoped_completed_uploads = _scope(all_completed_uploads)
@@ -167,6 +175,57 @@ def dashboard():
 
     from app.geo import INDIAN_STATES_AND_UTS, KARNATAKA_DISTRICTS
 
+    # Cascading filters: each dropdown only offers the values that still
+    # have at least one flight once every *other* currently-selected
+    # filter is applied (computed over all_completed_uploads, i.e.
+    # ignoring this dimension's own current selection) -- so picking
+    # Customer=X then opening Location only shows locations X actually
+    # flew in, rather than letting you pick a combination that shows zero
+    # results. The current selection is always kept even if it would
+    # otherwise drop out, so changing one filter never silently clears
+    # another.
+    valid_department_ids = {u.department_id for u in _scope(all_completed_uploads, exclude={"department"}) if u.department_id}
+    if selected_department_id:
+        valid_department_ids.add(selected_department_id)
+    visible_departments = [d for d in departments if d.id in valid_department_ids]
+
+    valid_drone_models = {
+        (u.drone.model if u.drone else u.drone_model)
+        for u in _scope(all_completed_uploads, exclude={"drone_model"})
+    }
+    valid_drone_models.discard(None)
+    if selected_drone_model:
+        valid_drone_models.add(selected_drone_model)
+    visible_drone_models = [m for m in DRONE_MODEL_CHOICES if m in valid_drone_models]
+
+    valid_drone_ids = {u.drone_id for u in _scope(all_completed_uploads, exclude={"drone"}) if u.drone_id}
+    if selected_drone_id:
+        valid_drone_ids.add(selected_drone_id)
+    visible_drones = [d for d in all_drones_list if d.id in valid_drone_ids]
+
+    valid_customers = set(customer_breakdown(_scope(all_completed_uploads, exclude={"customer"})).keys())
+    if selected_customer:
+        valid_customers.add(selected_customer)
+    visible_customers = [c for c in all_customers if c in valid_customers]
+
+    other_location_breakdown = location_breakdown(
+        _scope(all_completed_uploads, exclude={"location"}), factory_lat, factory_lon, factory_radius_km, geo_budget
+    )
+    valid_location_keys = set(other_location_breakdown.keys())
+    has_valid_factory = "Factory" in valid_location_keys
+    has_valid_karnataka_district = any(k.startswith("Karnataka:") for k in valid_location_keys)
+    show_factory_option = has_valid_factory or selected_location == "Factory"
+    show_karnataka_full_option = has_valid_factory or has_valid_karnataka_district or selected_location == "Karnataka (Full)"
+    show_karnataka_excl_option = has_valid_karnataka_district or selected_location == "Karnataka"
+    visible_karnataka_districts = [d for d in KARNATAKA_DISTRICTS if f"Karnataka: {d}" in valid_location_keys]
+    if selected_location and selected_location.startswith("Karnataka: "):
+        selected_district = selected_location[len("Karnataka: "):]
+        if selected_district in KARNATAKA_DISTRICTS and selected_district not in visible_karnataka_districts:
+            visible_karnataka_districts.append(selected_district)
+    visible_indian_states = [s for s in INDIAN_STATES_AND_UTS if s in valid_location_keys]
+    if selected_location in INDIAN_STATES_AND_UTS and selected_location not in visible_indian_states:
+        visible_indian_states.append(selected_location)
+
     return render_template(
         "admin/dashboard.html", rows=rows, totals=totals, trends=trends,
         flight_summary=flight_summary, daily_trend=daily_trend,
@@ -175,12 +234,14 @@ def dashboard():
         conclusion_counts=conclusion_counts, today_highlight=today_highlight,
         reliability=reliability, factory_vs_field=factory_vs_field, rca_queue=rca_queue,
         dept_chart=dept_chart, drive_sync=drive_sync_diagnostics(),
-        all_drones=all_drones_list, selected_drone=selected_drone,
-        all_drone_models=DRONE_MODEL_CHOICES, selected_drone_model=selected_drone_model,
-        departments=departments, selected_department=selected_department,
-        all_customers=all_customers, selected_customer=selected_customer,
+        all_drones=visible_drones, selected_drone=selected_drone,
+        all_drone_models=visible_drone_models, selected_drone_model=selected_drone_model,
+        departments=visible_departments, selected_department=selected_department,
+        all_customers=visible_customers, selected_customer=selected_customer,
         selected_location=selected_location,
-        karnataka_districts=KARNATAKA_DISTRICTS, indian_states=INDIAN_STATES_AND_UTS,
+        karnataka_districts=visible_karnataka_districts, indian_states=visible_indian_states,
+        show_factory_option=show_factory_option, show_karnataka_full_option=show_karnataka_full_option,
+        show_karnataka_excl_option=show_karnataka_excl_option,
         factory_configured=bool(factory_lat is not None and factory_lon is not None),
         customer_chart=customer_breakdown(scoped_completed_uploads),
         location_chart=location_breakdown(scoped_completed_uploads, factory_lat, factory_lon, factory_radius_km, geo_budget),
