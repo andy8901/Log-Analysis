@@ -28,6 +28,21 @@ from app.stats import (
 admin_bp = Blueprint("admin", __name__)
 
 
+def _warranty_customer_by_msn():
+    """{normalized_msn: customer_name} for every MSN that has exactly one
+    distinct customer on file in the imported warranty tracker -- the
+    fallback stats.uploads_for_customer()/customer_breakdown() use for a
+    drone with no customer recorded on any of its own uploads. An MSN
+    imported under more than one customer is left out rather than
+    guessed at (same conservative rule as app.warranty.lookup())."""
+    from app.warranty import _normalize_msn
+
+    by_msn = {}
+    for msn, customer_name in db.session.query(Warranty.msn, Warranty.customer_name).distinct():
+        by_msn.setdefault(_normalize_msn(msn), set()).add(customer_name)
+    return {msn: next(iter(names)) for msn, names in by_msn.items() if len(names) == 1}
+
+
 @admin_bp.before_request
 @login_required
 @admin_required
@@ -47,6 +62,7 @@ def dashboard():
     all_uploads = Upload.query.all()
     all_drones_list = Drone.query.order_by(Drone.msn).all()
     all_completed_uploads = [u for u in all_uploads if u.status == "completed" and u.analysis]
+    warranty_by_msn = _warranty_customer_by_msn()
 
     selected_drone_id = request.args.get("drone_id", type=int)
     selected_drone = next((d for d in all_drones_list if d.id == selected_drone_id), None) if selected_drone_id else None
@@ -92,7 +108,7 @@ def dashboard():
         if "department" not in exclude and selected_department_id:
             uploads = [u for u in uploads if u.department_id == selected_department_id]
         if "customer" not in exclude:
-            uploads = uploads_for_customer(uploads, selected_customer)
+            uploads = uploads_for_customer(uploads, selected_customer, warranty_by_msn)
         if "location" not in exclude:
             uploads = uploads_for_location(uploads, selected_location, factory_lat, factory_lon, factory_radius_km, geo_budget)
         return uploads
@@ -203,7 +219,7 @@ def dashboard():
         valid_drone_ids.add(selected_drone_id)
     visible_drones = [d for d in all_drones_list if d.id in valid_drone_ids]
 
-    valid_customers = set(customer_breakdown(_scope(all_completed_uploads, exclude={"customer"})).keys())
+    valid_customers = set(customer_breakdown(_scope(all_completed_uploads, exclude={"customer"}), warranty_by_msn).keys())
     if selected_customer:
         valid_customers.add(selected_customer)
     visible_customers = [c for c in all_customers if c in valid_customers]
@@ -243,7 +259,7 @@ def dashboard():
         show_factory_option=show_factory_option, show_karnataka_full_option=show_karnataka_full_option,
         show_karnataka_excl_option=show_karnataka_excl_option,
         factory_configured=bool(factory_lat is not None and factory_lon is not None),
-        customer_chart=customer_breakdown(scoped_completed_uploads),
+        customer_chart=customer_breakdown(scoped_completed_uploads, warranty_by_msn),
         location_chart=location_breakdown(scoped_completed_uploads, factory_lat, factory_lon, factory_radius_km, geo_budget),
     )
 
