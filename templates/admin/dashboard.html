@@ -216,6 +216,11 @@
     {% if not factory_configured %}
     <p style="color:var(--text-muted);font-size:0.85em;">Set FACTORY_LAT/FACTORY_LON in .env to enable this comparison.</p>
     {% else %}
+    <p style="color:var(--text-muted);font-size:0.85em;margin-top:-8px;">
+        This table reflects the filters above, like the rest of this section &mdash; with a Location filter active, one
+        side will often read 0 (e.g. no flights at the factory can show up while a non-factory location is selected).
+        Only the top totals row stays organization-wide.
+    </p>
     <table>
         <thead><tr><th></th><th>Flights</th><th>Flight Hours</th><th>Crash Rate /100 Flights</th><th>Critical Rate /100 Flights</th><th>Reliability Rate %</th></tr></thead>
         <tbody>

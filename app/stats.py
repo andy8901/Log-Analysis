@@ -642,25 +642,47 @@ def todays_highlight(uploads):
     return {"crash": crash, "critical": critical}
 
 
-def uploads_for_customer(uploads, customer_name):
-    """Scopes an already-fetched upload list to one customer (by the
-    customer_name recorded on each upload's drone -- see
-    routes_dept.process_and_save_log()). customer_name=='' is treated as
-    "no customer on file", matching uploads whose drone has none set."""
+def _effective_customer_name(upload, warranty_by_msn=None):
+    """The customer this flight's drone is associated with: the drone's
+    own customer_name if an upload has ever recorded one, else -- when
+    the caller supplies warranty_by_msn -- the one unambiguous customer
+    for that MSN in the imported warranty tracker (routes_dept.
+    known_customers() already unions both sources for the dropdown's
+    option list, but filtering/counting by customer only ever checked
+    Drone.customer_name, so a customer that exists solely via a warranty
+    import -- a drone whose logs were all uploaded before anyone typed
+    its Customer field -- was selectable yet matched zero uploads).
+    warranty_by_msn is {normalized_msn: customer_name}, already limited
+    to MSNs with exactly one distinct customer on file (see
+    routes_admin._warranty_customer_by_msn()) -- an MSN imported under
+    more than one customer is left out rather than guessed at here."""
+    if upload.drone and upload.drone.customer_name:
+        return upload.drone.customer_name
+    if warranty_by_msn and upload.drone and upload.drone.msn:
+        from app.warranty import _normalize_msn
+        return warranty_by_msn.get(_normalize_msn(upload.drone.msn))
+    return None
+
+
+def uploads_for_customer(uploads, customer_name, warranty_by_msn=None):
+    """Scopes an already-fetched upload list to one customer -- see
+    _effective_customer_name(). customer_name=='' is treated as "no
+    customer on file", matching uploads whose drone has none set (by
+    either source)."""
     if customer_name is None:
         return uploads
     if customer_name == "":
-        return [u for u in uploads if not (u.drone and u.drone.customer_name)]
-    return [u for u in uploads if u.drone and u.drone.customer_name == customer_name]
+        return [u for u in uploads if not _effective_customer_name(u, warranty_by_msn)]
+    return [u for u in uploads if _effective_customer_name(u, warranty_by_msn) == customer_name]
 
 
-def customer_breakdown(uploads):
+def customer_breakdown(uploads, warranty_by_msn=None):
     """Counts of uploads per customer -- "Unassigned" for a drone with no
-    customer_name on file yet. Backs the Organization Overview's customer
-    dimension and its selector's option list."""
+    customer_name on file (by either source) yet. Backs the Organization
+    Overview's customer dimension and its selector's option list."""
     counts = {}
     for u in uploads:
-        name = (u.drone.customer_name if u.drone else None) or "Unassigned"
+        name = _effective_customer_name(u, warranty_by_msn) or "Unassigned"
         counts[name] = counts.get(name, 0) + 1
     return counts
 
