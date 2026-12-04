@@ -23,7 +23,7 @@ class Config:
     # Bumped by hand on each notable release; shown in the sidebar footer so
     # a department reporting an issue (or an admin checking whether a
     # server has been updated) can say which version they're on.
-    APP_VERSION = "1.4.0"
+    APP_VERSION = "1.5.0"
 
     SECRET_KEY = os.environ.get("SECRET_KEY", "dev-insecure-secret-key-change-me")
 
@@ -31,6 +31,25 @@ class Config:
         "DATABASE_URL", f"sqlite:///{os.path.join(BASE_DIR, 'instance', 'app.db')}"
     )
     SQLALCHEMY_TRACK_MODIFICATIONS = False
+
+    # Background analysis threads and the request threads share one SQLite
+    # file -- wait up to 15 s for a lock instead of failing with "database
+    # is locked" (SQLite's own default is 5 s).
+    SQLALCHEMY_ENGINE_OPTIONS = (
+        {"connect_args": {"timeout": 15}} if SQLALCHEMY_DATABASE_URI.startswith("sqlite") else {}
+    )
+
+    # v1.5: an upload is analysed in the background (the upload page returns
+    # at once and the report page shows progress), and the analysis engines
+    # run side by side in worker processes instead of one after another.
+    # Either can be switched off in .env to get the old, fully-synchronous
+    # behaviour back: ANALYSIS_IN_BACKGROUND=0 analyses inside the upload
+    # request again; ANALYSIS_PARALLEL=0 runs the engines one after another
+    # in-process.
+    ANALYSIS_IN_BACKGROUND = os.environ.get("ANALYSIS_IN_BACKGROUND", "1") != "0"
+    ANALYSIS_PARALLEL = os.environ.get("ANALYSIS_PARALLEL", "1") != "0"
+    ANALYSIS_WORKERS = int(os.environ.get("ANALYSIS_WORKERS", "2"))
+    ENGINE_PROCESSES = int(os.environ.get("ENGINE_PROCESSES", str(min(4, os.cpu_count() or 1))))
 
     # Where original logs are archived, per department/drone, and where
     # generated reports are written before being streamed back to the user.

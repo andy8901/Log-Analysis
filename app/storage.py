@@ -35,15 +35,23 @@ def _retry_on_windows_file_lock(func, *args):
     raise last_error
 
 
-def archive_upload(tmp_path, filename, department_slug, msn, upload_id):
-    """Moves a just-uploaded log out of the shared tmp folder into its
-    permanent, department+drone-scoped home. Mirrors the original app's
-    'archive every log permanently' behaviour, just organised per tenant
-    instead of in one flat folder."""
-    dest_dir = department_archive_dir(department_slug, msn)
-    dest_name = f"{upload_id}_{filename}"
-    dest_path = os.path.join(dest_dir, dest_name)
-    _retry_on_windows_file_lock(shutil.move, tmp_path, dest_path)
+def archive_path_for(filename, department_slug, msn, upload_id):
+    """Where copy_to_archive() will put this log -- known before it's
+    copied, so engines that read the archived copy can start before the
+    raw tmp upload is cleaned up."""
+    return os.path.join(department_archive_dir(department_slug, msn), f"{upload_id}_{filename}")
+
+
+def copy_to_archive(tmp_path, dest_path):
+    """Copies (rather than moves) an upload to its archive path, keeping the
+    file's modified time exactly as a move would -- multilog_analyzer.py
+    falls back to it for a log's date. Used when the engines run side by
+    side (app/jobs.py): analyzer.py/investigator.py read tmp_path while
+    multilog_analyzer.py reads the archived copy at the same time, so both
+    have to exist together rather than tmp_path being moved away first.
+    The caller removes tmp_path once every engine that reads it has
+    finished."""
+    _retry_on_windows_file_lock(shutil.copy2, tmp_path, dest_path)
     return dest_path
 
 
