@@ -70,6 +70,9 @@ def create_app(config_object=Config):
         _migrate_add_missing_columns(app)
         _bootstrap_admin(app)
 
+    from app import jobs
+    jobs.init_app(app)
+
     return app
 
 

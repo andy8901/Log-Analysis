@@ -136,6 +136,13 @@ class Upload(db.Model):
     uploaded_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     analyzed_at = db.Column(db.DateTime, nullable=True)
 
+    # The uploaded file waiting in UPLOAD_TMP while this upload is
+    # queued/processing in the background (app/jobs.py); cleared once
+    # analysed. Nullable so the startup migration adds it to an existing
+    # database without touching existing rows -- lets a server restart
+    # pick an interrupted upload back up instead of losing it.
+    pending_path = db.Column(db.String(500), nullable=True)
+
     department = db.relationship("Department")
     user = db.relationship("User", foreign_keys=[user_id])
     drone = db.relationship("Drone", back_populates="uploads")

@@ -6,18 +6,18 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from flask import (
-    Blueprint, abort, current_app, flash, redirect, render_template,
+    Blueprint, abort, current_app, flash, jsonify, redirect, render_template,
     request, send_file, url_for,
 )
 from flask_login import current_user, login_required
+from sqlalchemy import update
 from werkzeug.utils import secure_filename
 
-from analyzer import process_log
 from incident_report import generate_incident_report
 from investigator import investigate
 from reports import generate_excel, generate_word_report
 
-from app import db
+from app import db, jobs
 from app.decorators import department_required
 from app.drive_sync import upload_to_drive
 from app.flight3d import build_track
@@ -27,7 +27,7 @@ from app.stats import (
     drone_flight_series, flight_summary_aggregate, multilog_aggregate,
     period_window_counts, recent_anomalies, top_drones_from_uploads, trend_pct,
 )
-from app.storage import allowed_log_file, archive_upload, remove_with_retry
+from app.storage import allowed_log_file, archive_path_for, copy_to_archive, remove_with_retry
 from app.warranty import status_for_drone as warranty_status_for_drone
 
 dept_bp = Blueprint("dept", __name__)
@@ -157,6 +157,14 @@ def upload():
 
     file = request.files.get("log_file")
     try:
+        if current_app.config["ANALYSIS_IN_BACKGROUND"]:
+            # Returns as soon as the file is saved; the report page shows
+            # progress until the background job (app/jobs.py) finishes.
+            upload_row = queue_log(
+                file, department, drone_model, msn, flight_date, reported_by, current_user,
+                customer_name=customer_name,
+            )
+            return redirect(url_for("dept.view_report", upload_id=upload_row.id))
         upload_row = process_and_save_log(
             file, department, drone_model, msn, flight_date, reported_by, current_user,
             customer_name=customer_name,
@@ -197,14 +205,65 @@ def process_and_save_log(file, department, drone_model, msn, flight_date, report
     multilog_analyzer.py (all untouched analysis logic, only ever read
     from), archive the raw log, persist Upload + AnalysisResult, and sync
     to Drive. Shared by a department's own upload() above and an admin's
-    batch Multilog folder upload (routes_admin.import_logs_batch), so this
+    batch Multilog folder upload (routes_admin.batch_upload_file), so this
     pipeline only has one copy to keep correct.
 
     Raises ValueError for a validation problem (bad/missing file, no MSN)
     -- nothing is written to the DB in that case. Otherwise always returns
     the Upload row: its status is "completed" on success or "failed" if
     processing itself raised (still saved, so it shows up as a visible
-    failure instead of silently vanishing)."""
+    failure instead of silently vanishing).
+
+    Split into register_upload() + _analyse_and_save() so the department
+    upload page can queue the same work in the background (queue_log() /
+    run_queued_upload()) -- this synchronous form is unchanged for its
+    other callers (admin batch upload)."""
+    upload_row, tmp_path, drone = register_upload(
+        file, department, drone_model, msn, flight_date, reported_by, user,
+        customer_name=customer_name,
+    )
+    return _analyse_and_save(upload_row, tmp_path, department, drone, user)
+
+
+def queue_log(file, department, drone_model, msn, flight_date, reported_by, user, customer_name=None):
+    """Like process_and_save_log(), but returns as soon as the file is saved
+    and the Upload row exists (status "queued"); app/jobs.py analyses it in
+    the background via run_queued_upload()."""
+    upload_row, tmp_path, _drone = register_upload(
+        file, department, drone_model, msn, flight_date, reported_by, user,
+        customer_name=customer_name, status="queued",
+    )
+    upload_row.pending_path = tmp_path
+    db.session.commit()
+    jobs.submit("analysis", upload_row.id)
+    return upload_row
+
+
+def run_queued_upload(upload_id):
+    """Background job body (app/jobs.py). Claims the upload atomically, so
+    only one worker/server process ever analyses it."""
+    claimed = db.session.execute(
+        update(Upload).where(Upload.id == upload_id, Upload.status == "queued").values(status="processing")
+    ).rowcount
+    db.session.commit()
+    if not claimed:
+        return
+    upload_row = db.session.get(Upload, upload_id)
+    tmp_path = upload_row.pending_path
+    if not tmp_path or not os.path.exists(tmp_path):
+        upload_row.status = "failed"
+        upload_row.error_message = "The uploaded file is no longer on the server -- please upload it again."
+        upload_row.pending_path = None
+        db.session.commit()
+        return
+    _analyse_and_save(upload_row, tmp_path, upload_row.department, upload_row.drone, upload_row.user)
+
+
+def register_upload(file, department, drone_model, msn, flight_date, reported_by, user, customer_name=None, status="processing"):
+    """Validates the upload, saves it to UPLOAD_TMP, resolves (or registers)
+    its drone and adds the Upload row -- flushed, not committed. Returns
+    (upload_row, tmp_path, drone). Raises ValueError for a validation
+    problem, with nothing written to the DB."""
     if not file or not file.filename:
         raise ValueError("No file selected")
     if not allowed_log_file(file.filename):
@@ -245,25 +304,49 @@ def process_and_save_log(file, department, drone_model, msn, flight_date, report
         msn_entered=msn,
         flight_date=flight_date,
         reported_by=reported_by,
-        status="processing",
+        status=status,
     )
     db.session.add(upload_row)
     db.session.flush()  # assign upload_row.id without committing yet
+    return upload_row, tmp_path, drone
 
-    try:
-        report = process_log(tmp_path, drone_model=drone_model or drone.model)
-        _attach_investigation(report, tmp_path, upload_row.id)
-    except Exception as exc:
-        current_app.logger.exception("Log processing failed for upload %s", upload_row.id)
+
+def _analyse_and_save(upload_row, tmp_path, department, drone, user):
+    """Runs every engine on one saved upload and persists the result -- the
+    second half of process_and_save_log(). analyzer.py and investigator.py
+    read the temp upload, multilog_analyzer.py the archived copy (whose
+    name its "Log Name" and date fields come from) -- side by side
+    (app/jobs.py) rather than one after another, so the raw log is copied
+    (not moved) to the archive first and only removed once every engine
+    reading tmp_path is done with it."""
+    filename = upload_row.original_filename
+    archived_path = copy_to_archive(tmp_path, archive_path_for(filename, department.slug, drone.msn, upload_row.id))
+    results = jobs.run_engines({
+        "analyzer": ("analyzer", tmp_path, upload_row.drone_model or drone.model),
+        "investigator": ("investigator", tmp_path, None),
+        "multilog": ("multilog", archived_path, None),
+    })
+
+    report = results["analyzer"]
+    if isinstance(report, Exception):
+        current_app.logger.error("Log processing failed for upload %s", upload_row.id, exc_info=report)
         upload_row.status = "failed"
-        upload_row.error_message = str(exc)
+        upload_row.error_message = str(report)
+        upload_row.pending_path = None
         db.session.commit()
         remove_with_retry(tmp_path)
+        remove_with_retry(archived_path)
         return upload_row
 
-    archived_path = archive_upload(tmp_path, filename, department.slug, drone.msn, upload_row.id)
+    investigation = results["investigator"]
+    if isinstance(investigation, Exception):
+        current_app.logger.warning("flight investigation failed for upload %s", upload_row.id, exc_info=investigation)
+    elif investigation:
+        report["investigation"] = investigation
+    remove_with_retry(tmp_path)
 
     upload_row.archived_path = archived_path
+    upload_row.pending_path = None
     upload_row.status = "completed"
     upload_row.analyzed_at = datetime.now(timezone.utc)
 
@@ -273,7 +356,7 @@ def process_and_save_log(file, department, drone_model, msn, flight_date, report
         alert_count=len(report.get("alerts") or []),
         top_alerts=json.dumps((report.get("alerts") or [])[:5]),
         report_json=json.dumps(report),
-        multilog_json=_extract_multilog_json(archived_path, upload_row.id),
+        multilog_json=_multilog_json(results["multilog"], upload_row.id),
         **derive_result_metrics(report),
     )
     db.session.add(analysis)
@@ -337,29 +420,25 @@ def _ensure_investigation(upload_row, report):
     return report
 
 
-def _extract_multilog_json(archived_path, upload_id):
-    """Best-effort: runs the same ~150-field extraction the admin Multilog
+def _multilog_json(result, upload_id):
+    """Best-effort: the same ~150-field extraction the admin Multilog
     Analysis export uses (multilog_analyzer.analyze_single_log(), untouched
-    analysis logic) once at upload time, so the richer dashboard metrics
-    that live only in that field set (range from home, battery voltage at
-    a failsafe trigger, thrust/GPS issue counts) are available without
-    re-parsing the raw log later. Never blocks or fails the upload -- on
-    any error this just leaves multilog_json unset, same as Drive sync."""
-    from multilog_analyzer import analyze_single_log
-
-    try:
-        result = analyze_single_log(archived_path)
-        if "_error" in result:
-            current_app.logger.warning(
-                "multilog extraction skipped for upload %s: %s", upload_id, result["_error"]
-            )
-            return None
-        return json.dumps(result)
-    except Exception:
+    analysis logic), captured once at upload time (now run alongside the
+    other engines via app/jobs.py -- see _analyse_and_save()) so the richer
+    dashboard metrics that live only in that field set (range from home,
+    battery voltage at a failsafe trigger, thrust/GPS issue counts) are
+    available without re-parsing the raw log later. Never blocks or fails
+    the upload -- on any error this just leaves multilog_json unset, same
+    as Drive sync."""
+    if isinstance(result, Exception):
+        current_app.logger.warning("multilog extraction failed for upload %s", upload_id, exc_info=result)
+        return None
+    if "_error" in result:
         current_app.logger.warning(
-            "multilog extraction failed for upload %s", upload_id, exc_info=True
+            "multilog extraction skipped for upload %s: %s", upload_id, result["_error"]
         )
         return None
+    return json.dumps(result)
 
 
 def _sync_reports_to_drive(report, department_name, drone_msn, upload_id, original_filename, mission):
@@ -415,6 +494,9 @@ def _get_upload_scoped(upload_id):
 def view_report(upload_id):
     upload_row = _get_upload_scoped(upload_id)
 
+    if upload_row.status in ("queued", "processing"):
+        return render_template("dept/processing.html", upload=upload_row)
+
     if not upload_row.analysis:
         flash("This upload has no completed analysis yet.", "error")
         return redirect(url_for("dept.dashboard", department_id=upload_row.department_id))
@@ -435,6 +517,17 @@ def view_report(upload_id):
         track=track, track_meta=track_meta, conclusion_choices=CONCLUSION_CHOICES,
         warranty=warranty,
     )
+
+
+@dept_bp.route("/reports/<int:upload_id>/status")
+@login_required
+@department_required
+def report_status(upload_id):
+    """Polled by dept/processing.html while an upload is queued/processing.
+    Just the status -- the page itself reloads once this says "completed"
+    (or "failed") to pick up the full report_view.html render above."""
+    upload_row = _get_upload_scoped(upload_id)
+    return jsonify(status=upload_row.status, error=upload_row.error_message)
 
 
 @dept_bp.route("/reports/<int:upload_id>/conclusion", methods=["POST"])
