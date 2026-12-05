@@ -23,7 +23,7 @@ class Config:
     # Bumped by hand on each notable release; shown in the sidebar footer so
     # a department reporting an issue (or an admin checking whether a
     # server has been updated) can say which version they're on.
-    APP_VERSION = "1.5.0"
+    APP_VERSION = "1.6.0"
 
     SECRET_KEY = os.environ.get("SECRET_KEY", "dev-insecure-secret-key-change-me")
 

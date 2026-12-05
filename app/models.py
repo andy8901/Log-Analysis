@@ -203,6 +203,12 @@ class AnalysisResult(db.Model):
     # there's no separate process_log() report behind it.
     multilog_json = db.Column(db.Text, nullable=True)
 
+    # v1.6: advanced.py's output (yaw balance, compass, battery health, crash
+    # second opinion, ...) -- kept in its own column so report_json, the
+    # original engines' output, is never rewritten. Null until analysed;
+    # {"error": ...} if advanced analysis couldn't run on this log.
+    advanced_json = db.Column(db.Text, nullable=True)
+
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
     upload = db.relationship("Upload", back_populates="analysis")
@@ -229,6 +235,15 @@ class AnalysisResult(db.Model):
         if not hasattr(self, "_multilog_cache"):
             self._multilog_cache = json.loads(self.multilog_json)
         return self._multilog_cache
+
+    def get_advanced(self):
+        """advanced.py's result, or None if not analysed (yet) or it failed."""
+        if self.advanced_json is None:
+            return None
+        if not hasattr(self, "_advanced_cache"):
+            data = json.loads(self.advanced_json)
+            self._advanced_cache = None if "error" in data else data
+        return self._advanced_cache
 
 
 class AuditLog(db.Model):

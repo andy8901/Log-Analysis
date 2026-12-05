@@ -1,8 +1,9 @@
-"""Background analysis (v1.5).
+"""Background analysis (v1.5+).
 
 Two pools, both created on first use:
-- job threads (ANALYSIS_WORKERS): take a queued upload and run it with an
-  app context, off the request thread -- the upload page returns at once.
+- job threads (ANALYSIS_WORKERS): take a queued upload, or an advanced-
+  analysis backfill for an older one, and run it with an app context, off
+  the request thread -- the upload page returns at once.
 - engine processes (ENGINE_PROCESSES): run the analysis engines for one log
   side by side (engines.run). They're pure-Python CPU work, which threads
   can't run in parallel.
@@ -46,7 +47,7 @@ def init_app(app):
 
 
 def submit(kind, upload_id):
-    """Queue a job ("analysis") unless this process already has it queued."""
+    """Queue a job ("analysis" or "advanced") unless this process already has it queued."""
     key = (kind, upload_id)
     with _lock:
         if key in _pending:
@@ -139,6 +140,9 @@ def _run(app, kind, upload_id):
                 if kind == "analysis":
                     from app.routes_dept import run_queued_upload
                     run_queued_upload(upload_id)
+                elif kind == "advanced":
+                    from app.routes_dept import run_advanced_for
+                    run_advanced_for(upload_id)
             except Exception:
                 app.logger.exception("Background %s job failed for upload %s", kind, upload_id)
             finally:
