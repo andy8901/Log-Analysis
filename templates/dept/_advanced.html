@@ -1,0 +1,133 @@
+{# v1.6 advanced analysis (advanced.py): checks the original engines don't make, plus a crash second
+   opinion. Shown alongside the original report sections -- it never changes their status, alerts or
+   findings. Data: advanced, advanced_state, advanced_checks, motor_diagram (routes_dept._advanced_context). #}
+<style>
+    .adv{ border:1px solid var(--card-border); border-radius:var(--radius-lg); padding:22px; margin:18px 0; background:var(--card-bg); }
+    .adv h2{ margin:0 0 4px; } .adv h3{ margin:18px 0 8px; font-size:0.85em; letter-spacing:0.08em; text-transform:uppercase; color:var(--accent); }
+    .adv-new{ display:inline-block; font-size:0.62em; font-weight:700; letter-spacing:0.08em; padding:3px 8px; border-radius:999px; margin-left:8px; vertical-align:middle; background:var(--accent-light); color:var(--accent); }
+    .adv-sub{ color:var(--text-muted); font-size:0.9em; }
+    .adv-verdict{ border-left:6px solid var(--vc); background:color-mix(in srgb, var(--vc) 12%, transparent); padding:12px 16px; border-radius:0 12px 12px 0; margin:14px 0 4px; }
+    .adv-verdict b{ font-size:1.25em; color:var(--vc); }
+    .adv-verdict p{ margin:6px 0 0; line-height:1.55; color:var(--text-strong); }
+    .adv-verdict.crit{ --vc:var(--danger); } .adv-verdict.warn{ --vc:var(--warn); } .adv-verdict.info{ --vc:var(--accent); } .adv-verdict.ok{ --vc:var(--good); }
+    .adv-grid{ display:grid; grid-template-columns:minmax(0,1.6fr) minmax(0,1fr); gap:22px; }
+    @media (max-width:900px){ .adv-grid{ grid-template-columns:1fr; } }
+    .adv-check{ display:flex; gap:10px; padding:10px 0; border-top:1px solid var(--table-border); }
+    .adv-check:first-child{ border-top:none; }
+    .adv-check p{ margin:3px 0 0; line-height:1.5; font-size:0.93em; }
+    .adv-dot{ flex:0 0 10px; height:10px; border-radius:50%; margin-top:6px; background:var(--text-muted); }
+    .adv-dot.crit{ background:var(--danger); } .adv-dot.warn{ background:var(--warn); } .adv-dot.ok{ background:var(--good); } .adv-dot.info{ background:var(--accent); }
+    .adv-t{ font-family:ui-monospace,Consolas,monospace; color:var(--accent); font-weight:600; margin-left:6px; font-size:0.9em; }
+    .adv table{ width:100%; border-collapse:collapse; font-size:0.9em; }
+    .adv td,.adv th{ padding:6px 8px; border-top:1px solid var(--table-border); text-align:left; }
+    .adv-motor circle.m{ stroke:var(--card-border); stroke-width:1.5; }
+    .adv-motor text{ fill:var(--text-strong); font-family:var(--font); text-anchor:middle; }
+    .adv-muted{ color:var(--text-muted); font-size:0.88em; }
+</style>
+
+<div class="adv" id="advanced">
+    <h2>Advanced analysis <span class="adv-new">NEW IN v1.6</span></h2>
+    <div class="adv-sub">Extra checks on the same log. They don't change the status, alerts or findings in the sections above.</div>
+
+    {% if advanced_state == 'done' %}
+        {% set v = advanced.verdict %}
+        {% if v %}
+        <div class="adv-verdict {{ v.sev }}">
+            <b>{{ v.label }}</b>
+            <p>{{ v.text }}</p>
+        </div>
+        {% endif %}
+
+        <div class="adv-grid">
+            <div>
+                <h3>Checks</h3>
+                {% for c in advanced_checks %}
+                <div class="adv-check">
+                    <span class="adv-dot {{ c.sev }}" title="{{ c.sev }}"></span>
+                    <div>
+                        <strong>{{ c.title }}</strong>{% if c.t %}<span class="adv-t">{{ c.t }}</span>{% endif %}
+                        {% if fleet_chips and fleet_chips.get(c.id) %}{% set fc = fleet_chips[c.id] %}
+                        <a class="badge" href="{{ url_for('admin.fleet_norms_page', model=fc.model) }}" style="background:{{ 'var(--warn)' if fc.outlier else 'var(--slate-500)' }};font-size:0.75em;margin-left:6px;text-decoration:none;"
+                           title="{{ fc.metric }}, compared with {{ fc.n }} {{ fc.model }} flights">{{ fc.text }}</a>
+                        {% endif %}
+                        <p>{{ c.text }}</p>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+
+            <div>
+                {% if motor_diagram %}
+                <h3>Motor load ({{ advanced.motors.frame }}, average while flying)</h3>
+                <svg class="adv-motor" viewBox="-130 -132 260 252" style="width:100%;max-width:300px;display:block;margin:0 auto;" role="img"
+                     aria-label="Top-down view of the drone with each motor's average output">
+                    <text x="0" y="-118" font-size="11" style="fill:var(--text-muted);">&#9650; FRONT</text>
+                    {% for m in motor_diagram %}
+                    <line x1="0" y1="0" x2="{{ m.x }}" y2="{{ m.y }}" style="stroke:var(--card-border);" stroke-width="6" stroke-linecap="round"/>
+                    {% endfor %}
+                    <circle cx="0" cy="0" r="16" style="fill:var(--card-border);"/>
+                    {% for m in motor_diagram %}
+                    {% set hot = (m.dev or 0) %}
+                    <circle class="m" cx="{{ m.x }}" cy="{{ m.y }}" r="27"
+                            style="fill:{{ 'color-mix(in srgb, var(--warn) ' ~ ([hot * 3, 70]|min)|int ~ '%, var(--card-bg))' if hot > 2 else ('color-mix(in srgb, var(--accent) ' ~ ([-hot * 3, 70]|min)|int ~ '%, var(--card-bg))' if hot < -2 else 'var(--card-bg)') }};">
+                        <title>Motor {{ m.n }} ({{ m.position }}, spins {{ 'clockwise' if m.spin == 'CW' else 'counter-clockwise' }}): {{ m.out_pct }}% average, {{ '%+.1f'|format(m.dev or 0) }} points vs the mean</title>
+                    </circle>
+                    <text x="{{ m.x }}" y="{{ m.y - 5 }}" font-size="11" font-weight="700">M{{ m.n }} {{ '↻' if m.spin == 'CW' else '↺' }}</text>
+                    <text x="{{ m.x }}" y="{{ m.y + 11 }}" font-size="12">{{ '%.0f'|format(m.out_pct) }}%</text>
+                    {% endfor %}
+                </svg>
+                <p class="adv-muted" style="text-align:center;">Orange = working harder than average, blue = easier. ↻ clockwise, ↺ counter-clockwise propeller.</p>
+                {% endif %}
+
+                {% if advanced.battery and advanced.battery.res_mohm_cell %}
+                <h3>Battery</h3>
+                <table>
+                    <tr><th>Internal resistance</th><td>{{ advanced.battery.res_mohm_pack }} mΩ pack &middot; {{ advanced.battery.res_mohm_cell }} mΩ/cell ({{ advanced.battery.cells }}S)</td></tr>
+                    {% if advanced.battery.mah_used %}<tr><th>Capacity used</th><td>{{ advanced.battery.mah_used }} of {{ advanced.battery.capacity }} mAh ({{ advanced.battery.used_pct }}%)</td></tr>{% endif %}
+                </table>
+                {% endif %}
+
+                {% if advanced.compass %}
+                <h3>Compass</h3>
+                <table>
+                    <tr><th></th><th>Field steadiness</th><th>Moves with current</th></tr>
+                    {% for r in advanced.compass %}
+                    <tr><td>Compass {{ r.instance + 1 }}</td><td>&plusmn;{{ r.spread_pct }}%</td><td>{{ r.interference_pct ~ '%' if r.interference_pct is not none else '—' }}</td></tr>
+                    {% endfor %}
+                </table>
+                {% endif %}
+            </div>
+        </div>
+
+        {% if advanced.log_quality %}
+        <p class="adv-muted" style="margin-top:14px;">Confidence in this analysis: <strong>{{ advanced.log_quality.confidence }}</strong>
+            {% if advanced.log_quality.arm_cycles %} &middot; {{ advanced.log_quality.arm_cycles }} arm cycle{{ 's' if advanced.log_quality.arm_cycles != 1 }} in the log{% endif %}</p>
+        {% endif %}
+
+    {% elif advanced_state == 'running' %}
+        <p id="advRunning" style="margin:14px 0 0;">Running the advanced checks on this log&hellip; this takes a few seconds and the page updates by itself.</p>
+        <script>
+        (function(){
+            const url = '{{ url_for("dept.report_status", upload_id=upload.id) }}';
+            let tries = 0;
+            function poll(){
+                fetch(url).then(r => r.ok ? r.json() : null).then(s => {
+                    if(s && s.advanced === 'done'){ window.location.reload(); return; }
+                    if(s && s.advanced === 'missing' && ++tries > 3){
+                        document.getElementById('advRunning').textContent = 'The advanced checks could not run on this log.';
+                        return;
+                    }
+                    setTimeout(poll, 2500);
+                }).catch(() => setTimeout(poll, 5000));
+            }
+            setTimeout(poll, 2500);
+        })();
+        </script>
+
+    {% elif advanced_state == 'error' %}
+        <p style="margin:14px 0 0;">The advanced checks couldn't run on this log: {{ advanced_error or 'unknown error' }}.</p>
+
+    {% else %}
+        <p style="margin:14px 0 0;" class="adv-muted">The advanced checks need the original .bin log, which isn't available on this server for this report.</p>
+    {% endif %}
+</div>

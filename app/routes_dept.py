@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import tempfile
 import threading
@@ -13,6 +14,7 @@ from flask_login import current_user, login_required
 from sqlalchemy import update
 from werkzeug.utils import secure_filename
 
+from advanced import combine as combine_advanced
 from incident_report import generate_incident_report
 from investigator import investigate
 from reports import generate_excel, generate_word_report
@@ -313,18 +315,18 @@ def register_upload(file, department, drone_model, msn, flight_date, reported_by
 
 def _analyse_and_save(upload_row, tmp_path, department, drone, user):
     """Runs every engine on one saved upload and persists the result -- the
-    second half of process_and_save_log(). analyzer.py and investigator.py
-    read the temp upload, multilog_analyzer.py the archived copy (whose
-    name its "Log Name" and date fields come from) -- side by side
-    (app/jobs.py) rather than one after another, so the raw log is copied
-    (not moved) to the archive first and only removed once every engine
-    reading tmp_path is done with it."""
+    second half of process_and_save_log(). Each engine reads the same file
+    it always did: analyzer.py and investigator.py the temp upload,
+    multilog_analyzer.py the archived copy (whose name its "Log Name" and
+    date fields come from) -- just side by side now (app/jobs.py), with
+    advanced.py alongside."""
     filename = upload_row.original_filename
     archived_path = copy_to_archive(tmp_path, archive_path_for(filename, department.slug, drone.msn, upload_row.id))
     results = jobs.run_engines({
         "analyzer": ("analyzer", tmp_path, upload_row.drone_model or drone.model),
         "investigator": ("investigator", tmp_path, None),
         "multilog": ("multilog", archived_path, None),
+        "advanced": ("advanced", archived_path, None),
     })
 
     report = results["analyzer"]
@@ -357,6 +359,7 @@ def _analyse_and_save(upload_row, tmp_path, department, drone, user):
         top_alerts=json.dumps((report.get("alerts") or [])[:5]),
         report_json=json.dumps(report),
         multilog_json=_multilog_json(results["multilog"], upload_row.id),
+        advanced_json=_advanced_json(results["advanced"], report, upload_row.id),
         **derive_result_metrics(report),
     )
     db.session.add(analysis)
@@ -441,6 +444,41 @@ def _multilog_json(result, upload_id):
     return json.dumps(result)
 
 
+def _advanced_json(result, report, upload_id):
+    """advanced.py's checks plus its crash second opinion, as stored in
+    AnalysisResult.advanced_json. Best-effort like the multilog extraction:
+    a failure is stored as {"error": ...} (shown on the report page), never
+    fails the upload. None for logs advanced.py doesn't support (non-.bin)."""
+    try:
+        if isinstance(result, Exception):
+            raise result
+        if result is None:
+            return None
+        return json.dumps(combine_advanced(result, report, report.get("investigation")))
+    except Exception as exc:
+        current_app.logger.warning("advanced analysis failed for upload %s", upload_id, exc_info=True)
+        return json.dumps({"error": str(exc) or type(exc).__name__})
+
+
+def advanced_possible(upload_row):
+    """Can advanced.py run on this upload's archived log (a .bin that's still on disk)?"""
+    path = upload_row.archived_path
+    return bool(path) and path.lower().endswith(".bin") and os.path.exists(path)
+
+
+def run_advanced_for(upload_id):
+    """Background job body (app/jobs.py): adds advanced analysis to an upload
+    analysed before this feature existed. Only advanced_json is written --
+    the existing report and every other result stay exactly as they are."""
+    upload_row = db.session.get(Upload, upload_id)
+    if upload_row is None or upload_row.analysis is None or not advanced_possible(upload_row):
+        return
+    report = upload_row.analysis.get_report()
+    results = jobs.run_engines({"advanced": ("advanced", upload_row.archived_path, None)})
+    upload_row.analysis.advanced_json = _advanced_json(results["advanced"], report, upload_id)
+    db.session.commit()
+
+
 def _sync_reports_to_drive(report, department_name, drone_msn, upload_id, original_filename, mission):
     """Generates the Word/Excel reports fresh (just to get a file to hand
     to Drive) and mirrors them into that drone's "Reports" subfolder,
@@ -516,18 +554,65 @@ def view_report(upload_id):
         "dept/report_view.html", upload=upload_row, report=report,
         track=track, track_meta=track_meta, conclusion_choices=CONCLUSION_CHOICES,
         warranty=warranty,
+        **_advanced_context(upload_row),
     )
+
+
+_SEV_ORDER = {"crit": 0, "warn": 1, "info": 2, "ok": 3}
+
+
+def _advanced_context(upload_row):
+    """Template data for the report page's Advanced analysis section. An
+    upload analysed before this feature existed gets it queued here on
+    first view (like _ensure_investigation() does for the investigation)."""
+    analysis = upload_row.analysis
+    advanced = analysis.get_advanced()
+    error = None
+    if advanced is not None:
+        state = "done"
+    elif analysis.advanced_json is not None:
+        state, error = "error", json.loads(analysis.advanced_json).get("error")
+    elif advanced_possible(upload_row):
+        jobs.submit("advanced", upload_row.id)
+        state = "running"
+    else:
+        state = "unavailable"
+    checks = sorted((advanced or {}).get("checks") or [], key=lambda c: _SEV_ORDER.get(c["sev"], 9))
+    return {
+        "advanced": advanced, "advanced_state": state, "advanced_error": error,
+        "advanced_checks": checks, "motor_diagram": _motor_diagram(advanced),
+        # Fleet-wide comparisons aren't ported yet -- the template already
+        # guards every reference to this being empty.
+        "fleet_chips": {},
+    }
+
+
+def _motor_diagram(advanced):
+    """Top-down positions (SVG units, nose up) for the motor-load diagram."""
+    rows = ((advanced or {}).get("motors") or {}).get("motors")
+    if not rows or any(m.get("angle") is None for m in rows):
+        return None
+    return [{**m, "x": round(math.sin(math.radians(m["angle"])) * 80, 1),
+             "y": round(-math.cos(math.radians(m["angle"])) * 80, 1)} for m in rows]
 
 
 @dept_bp.route("/reports/<int:upload_id>/status")
 @login_required
 @department_required
 def report_status(upload_id):
-    """Polled by dept/processing.html while an upload is queued/processing.
-    Just the status -- the page itself reloads once this says "completed"
-    (or "failed") to pick up the full report_view.html render above."""
+    """Polled by dept/processing.html while an upload is queued/processing,
+    and by the report page's advanced-analysis placeholder."""
     upload_row = _get_upload_scoped(upload_id)
-    return jsonify(status=upload_row.status, error=upload_row.error_message)
+
+    advanced = None
+    if upload_row.analysis is not None:
+        if upload_row.analysis.advanced_json is not None:
+            advanced = "done"
+        elif jobs.is_pending("advanced", upload_id):
+            advanced = "running"
+        else:
+            advanced = "missing"
+    return jsonify(status=upload_row.status, error=upload_row.error_message, advanced=advanced)
 
 
 @dept_bp.route("/reports/<int:upload_id>/conclusion", methods=["POST"])

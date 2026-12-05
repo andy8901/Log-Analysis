@@ -13,4 +13,7 @@ def run(name, path, drone_model=None):
     if name == "multilog":
         from multilog_analyzer import analyze_single_log
         return analyze_single_log(path)
+    if name == "advanced":
+        from advanced import analyse
+        return analyse(path)
     raise ValueError(f"unknown engine {name!r}")

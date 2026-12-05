@@ -55,8 +55,10 @@ class Msg:
         return c in self.idx
 
 
-def read_dataflash(path):
-    """Decode the messages the investigator needs. Returns ({name: Msg}, {name: type_id})."""
+def read_dataflash(path, want=None):
+    """Decode the messages the investigator needs (or the `want` set, for other callers such as
+    advanced.py). Returns ({name: Msg}, {name: type_id})."""
+    want = WANT if want is None else want
     with open(path, "rb") as fh:
         buf = fh.read()
     n = len(buf)
@@ -85,7 +87,7 @@ def read_dataflash(path):
             fm = buf[p + 9:p + 25].split(b"\0")[0].decode("ascii", "replace")
             labels = buf[p + 25:p + 89].split(b"\0")[0].decode("ascii", "replace").split(",")
             types[nm] = tid
-            if nm in WANT:
+            if nm in want:
                 try:
                     st = struct.Struct("<" + "".join(_FMT_CHARS[c][0] for c in fm))
                     conv = [_FMT_CHARS[c][1] for c in fm]
